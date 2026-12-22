@@ -1,0 +1,23 @@
+[Unit]
+Description=Zebra Browser Print (network-printer fork)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/zebra-browser-print-network
+Restart=always
+
+# Runs unprivileged: unlike the USB-based original, this build only opens
+# outbound TCP connections to printers on the network, so it needs no
+# special device permissions.
+User=nobody
+Group=nogroup
+
+# Defense in depth, in addition to the 127.0.0.1-only bind in the code:
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
