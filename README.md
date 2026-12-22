@@ -1,169 +1,130 @@
 # zebra-browser-print-network
 
-*[Leia em Português](README.pt-BR.md)*
+Fork de [not-Ryan/zebra-browser-print-linux](https://github.com/not-Ryan/zebra-browser-print-linux),
+modificado para falar com **impressoras Zebra de rede (via IP)** em vez de
+impressoras USB. Reimplementa localmente a mesma API HTTP que o agente
+oficial "Zebra Browser Print" (Windows/Mac) expõe, para que sites como o
+sysprep.app, que dependem desse agente para listar/imprimir, funcionem
+também no Linux.
 
-Local HTTP driver that lets network-connected Zebra (or ZPL-compatible)
-label printers work with web pages that depend on the official **Zebra
-Browser Print** agent — on Linux, where that agent does not exist.
+**Testado neste ambiente**: compila, sobe o servidor, lista a impressora
+configurada em `/available`, aceita um job em `/write` e entrega os bytes
+ZPL exatamente como recebidos via socket TCP cru na porta da impressora.
+**Não testado**: contra o sysprep.app de verdade. O contrato de API
+(`/default`, `/available`, `/write`, formato JSON do `Device`) foi herdado
+do projeto original, que por sua vez foi construído observando o agente
+real — mas isso não garante que bate 100% com o que o JavaScript do
+sysprep.app espera. **O teste decisivo continua sendo abrir o sysprep.app
+num Linux com este serviço rodando e ver se a impressora aparece no
+dropdown.**
 
-Many label-printing web portals don't talk to the browser's or OS's own
-print system. Instead, their JavaScript calls a small local agent
-("Zebra Browser Print", Windows/Mac only) running on `localhost:9100`,
-which enumerates printers and sends them raw ZPL. No such agent exists
-for Linux, so those pages simply show no printer available — even if
-CUPS is configured correctly, because the page never talks to CUPS at
-all.
+## O que mudou em relação ao original
 
-This project reimplements that same local HTTP contract
-(`/default`, `/available`, `/write`) as a small Rust service, so any
-page built against the real Zebra Browser Print agent works unmodified
-on Linux too.
-
-## Credit — this is a fork
-
-This is a fork of
-[not-Ryan/zebra-browser-print-linux](https://github.com/not-Ryan/zebra-browser-print-linux)
-by Ryan Saebu, which pioneered reimplementing the Browser Print API on
-Linux. The original targets **USB-connected** Zebra printers. This fork
-targets **network-connected printers (IP address)** instead, since
-that's the common setup for a printer shared across multiple machines,
-and removes the USB dependency entirely (no `nusb`/`zpl_toolchain_print_client`,
-no root required).
-
-Licensed GPLv3, inherited from the original project — see `LICENSE.md`.
-
-## What's different from the original
-
-| | Original (not-Ryan) | This fork |
+| | Original (not-Ryan) | Este fork |
 |---|---|---|
-| Printer connection | USB (vendor/product ID) | TCP, `ip:port` (port 9100 — the standard "raw"/JetDirect convention most network label printers accept) |
-| Printer list | USB bus enumeration | Config file: `/etc/zebra-browser-print/printers.json` |
-| Listens on | `0.0.0.0:9100` (reachable from the whole LAN) | `127.0.0.1:9100` (reachable only from this machine) |
-| Runs as | root (implicit) | unprivileged user (`nobody`), with `ProtectSystem=strict` / `NoNewPrivileges` |
-| USB dependency | `zpl_toolchain_print_client`, `nusb` | removed — plain `std::net::TcpStream` |
+| Conexão com a impressora | USB (vendor/product ID) | TCP, `ip:porta` (porta 9100 padrão — convenção "JetDirect" que toda Zebra de rede aceita) |
+| Lista de impressoras | Enumeração automática do barramento USB | Arquivo de config `/etc/zebra-browser-print/printers.json` (uma por loja, ou várias) |
+| Bind do servidor | `0.0.0.0:9100` (qualquer host da rede alcança) | `127.0.0.1:9100` (só o navegador da própria máquina alcança) |
+| Usuário do serviço | root (implícito) | `nobody`, com `ProtectSystem=strict` e `NoNewPrivileges` |
+| Dependência `zpl_toolchain_print_client` (USB) | sim | removida — usa só `std::net::TcpStream` |
 
-The HTTP contract (`/default`, `/available`, `/write`) is unchanged,
-since that's what the web page needs to see.
+O contrato HTTP (`/default`, `/available`, `/write`) é o mesmo, porque é
+isso que o site precisa enxergar.
 
-## How it works
-
-1. The service starts and reads `/etc/zebra-browser-print/printers.json`
-   — a flat list of printers, each with a `name`, an `ip`, and an
-   optional `port` (defaults to `9100`).
-2. A web page's Browser-Print-compatible JavaScript calls
-   `GET /available` on `127.0.0.1:9100` — the service answers with the
-   printers from that file, in the same JSON shape the real agent uses.
-3. When the user picks one and prints, the page calls `POST /write`
-   with the printer and the ZPL payload — the service opens a short
-   TCP connection to that printer's `ip:port`, writes the ZPL bytes,
-   and closes it. No driver, no CUPS, no USB access needed.
-
-## Build and install
-
-Requires Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source "$HOME/.cargo/env"`)
-and `build-essential` (or your distro's C toolchain).
+## Build e instalação
 
 ```bash
-git clone <this-repo-url>
-cd zebra-browser-print-network
-sudo apt install -y build-essential
+sudo apt install -y cargo    # ou: curl https://sh.rustup.rs -sSf | sh
 make install
 ```
 
-`make install` will:
-1. Compile the release binary (`cargo build --release`).
-2. Install it to `/usr/sbin/zebra-browser-print-network`.
-3. Create `/etc/zebra-browser-print/printers.json` from the bundled
-   example, **only if one doesn't already exist** (safe to re-run
-   `make install` later without losing your printer list).
-4. Install and start the systemd service, running as `nobody`,
-   listening only on `127.0.0.1:9100`.
+Isso compila, instala o binário em `/usr/sbin/zebra-browser-print-network`,
+cria `/etc/zebra-browser-print/printers.json` (a partir do exemplo, só na
+primeira instalação — reinstalar não sobrescreve sua config), instala e
+inicia o serviço systemd.
 
-## Configure your printer(s)
+## Configurar a(s) impressora(s) da loja
 
-Edit `/etc/zebra-browser-print/printers.json`:
+Edite `/etc/zebra-browser-print/printers.json`:
 
 ```json
 [
-  { "name": "Label_Printer", "ip": "192.168.1.50", "port": 9100 }
+  { "name": "Zebra_Loja_Etiquetas", "ip": "192.168.1.50", "port": 9100 }
 ]
 ```
 
-- `name`: shown in the web page's printer dropdown.
-- `ip`: the printer's network address.
-- `port`: optional, defaults to `9100` (the raw/JetDirect port most
-  network label printers already listen on — the same one CUPS
-  `socket://ip:9100` queues use).
+- `name`: como ela vai aparecer no dropdown do site.
+- `ip`: IP da Zebra na rede da loja.
+- `port`: opcional, padrão `9100` (porta raw/JetDirect — a mesma que você
+  já usa hoje no CUPS com `socket://ip:9100`).
 
-Then restart the service:
+Depois de editar, reinicie o serviço:
 
 ```bash
 sudo systemctl restart zebra-browser-print
 ```
 
-## Testing
+Para múltiplas lojas com IPs diferentes, isso vira só mais um parâmetro no
+script de configuração por loja (igual aos outros: domínio AD, IP do DC,
+etc.) — gerar esse `printers.json` a partir da variável `ZEBRA_IP` que já
+existe no script é uma linha de `cat > /etc/zebra-browser-print/printers.json <<EOF`.
 
-Without touching the web page at all, from the same machine:
+## Teste manual (sem o site)
 
 ```bash
 curl http://127.0.0.1:9100/available
 curl http://127.0.0.1:9100/default
 curl -X POST http://127.0.0.1:9100/write \
   -H "Content-Type: application/json" \
-  -d '{"device":{"name":"Label_Printer","uid":"NETPRN0000","connection":"tcp://192.168.1.50:9100","provider":"zebra-browser-print-network","manufacturer":"Zebra","device_type":"printer"},"data":"^XA^FO50,50^A0N,50,50^FDTest^FS^XZ"}'
+  -d '{"device":{"name":"Zebra_Loja_Etiquetas","uid":"NETPRN0000","connection":"tcp://192.168.1.50:9100","provider":"zebra-browser-print-network","manufacturer":"Zebra","device_type":"printer"},"data":"^XA^FO50,50^A0N,50,50^FDTeste^FS^XZ"}'
 ```
 
-If a label comes out, the network path is proven — open the web page
-next and confirm the printer now appears in its dropdown instead of
-"No options".
+Se a etiqueta sair na impressora, o encanamento de rede está correto — o
+que falta validar é só o navegador/site.
 
-### A quick, protocol-only test (no label template needed)
+## O que ainda precisa ser validado antes de confiar nisso em produção
 
-`~WC` is a built-in ZPL system command that asks the printer to print
-its own configuration label — useful to confirm ZPL is understood at
-all, independent of any specific label layout:
+1. **Abrir o sysprep.app num Firefox/Linux com o serviço rodando** e ver se
+   "Zebra_Loja_Etiquetas" aparece no dropdown "Impressora" (hoje mostra
+   "No options"). Se aparecer mas o `/write` não disparar corretamente, o
+   formato JSON provavelmente precisa de ajuste fino — não dá pra saber sem
+   testar contra o site real.
+2. Validar que a etiqueta sai com o mesmo tamanho/alinhamento de hoje
+   (mesma ressalva que já vale para a rota "Visualizar Impressão").
+3. Confirmar com a TINC Technology se existe algum outro header/campo que o
+   front-end deles manda e que este serviço ainda não trata (CORS já está
+   liberado para qualquer origem, então isso não deve travar uma eventual
+   diferença de domínio).
 
-```bash
-printf '~WC' | nc -w 3 <printer-ip> 9100
-```
+## Rollback
 
-## Troubleshooting a printer that prints blank
-
-Some label printers support both **direct thermal** (heat-sensitive
-paper, no ribbon) and **thermal transfer** (plain labels + ribbon)
-modes. If the printer is configured for thermal transfer but no ribbon
-is loaded — or vice versa — it will accept the job and feed the label
-without any visible error, which looks identical to a software/ZPL
-problem. Before debugging the service or the web page, rule this out:
-check the printer's own media-type setting against what's actually
-loaded (consult your printer model's manual — this is usually changed
-via the vendor's configuration utility or a `^MTD` / `^MTT` ZPL
-command, not a hardware switch).
-
-## Uninstall
+Não mexe no Windows nem no fluxo atual — é só um serviço a mais rodando na
+máquina de etiquetas Linux (se vocês decidirem migrar essa máquina também).
+Para desfazer:
 
 ```bash
 make uninstall
 ```
 
-Stops and removes the service and binary.
-`/etc/zebra-browser-print/printers.json` is left in place in case you
-reinstall later; delete it manually (`sudo rm -rf /etc/zebra-browser-print`)
-if you don't need it anymore.
+Isso para e remove o serviço e o binário; o `printers.json` fica guardado
+em `/etc/zebra-browser-print/` caso você queira reinstalar depois.
 
-## Security notes
+## Segurança
 
-- Listens on `127.0.0.1` only — nothing else on the network can reach it.
-- Runs unprivileged (`nobody`), no special device permissions needed.
-- CORS is wide open (`Access-Control-Allow-Origin: *`), matching how
-  the real Zebra Browser Print agent behaves (it must accept calls
-  from any customer site's JavaScript). This means **any page open in
-  a browser on this machine can submit a print job** to the configured
-  printer(s) — keep physical/remote access to this machine as
-  controlled as you already do today.
+- O serviço só escuta em `127.0.0.1` (localhost) — nenhuma outra máquina da
+  rede da loja consegue falar com ele.
+- Roda como usuário `nobody`, sem privilégios extras.
+- CORS continua aberto para qualquer origem (`Access-Control-Allow-Origin: *`),
+  porque é assim que o agente real da Zebra funciona (precisa aceitar
+  chamadas de qualquer site de cliente) — isso é esperado e não é uma falha
+  de configuração, mas significa que **qualquer aba aberta no navegador
+  daquela máquina consegue mandar um job de impressão** para a(s)
+  impressora(s) listadas em `printers.json`. Mantenha o acesso físico/remoto
+  àquela máquina restrito como já é hoje.
+- Diferente do projeto original, não precisa rodar como root nem ter acesso
+  a dispositivos USB.
 
-## License
+## Licença
 
-GPLv3, inherited from the original project
-([not-Ryan/zebra-browser-print-linux](https://github.com/not-Ryan/zebra-browser-print-linux)).
-See `LICENSE.md`.
+GPLv3, herdada do projeto original (`not-Ryan/zebra-browser-print-linux`).
+Veja `LICENSE.md`.
